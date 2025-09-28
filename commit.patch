@@ -1,0 +1,345 @@
+diff --git a/Makefile b/Makefile
+index b971308..6ba2188 100644
+--- a/Makefile
++++ b/Makefile
+@@ -157,7 +157,10 @@ UPROGS=\
+ 	$U/_grind\
+ 	$U/_wc\
+ 	$U/_zombie\
+-
++	$U/_sleep\
++	$U/_pingpong\
++	$U/_find\
++	$U/_findsl\
+ 
+ ifeq ($(LAB),syscall)
+ UPROGS += \
+@@ -242,15 +245,8 @@ qemu-gdb: $K/kernel .gdbinit fs.img
+ 	@echo "*** Now run 'gdb' in another window." 1>&2
+ 	$(QEMU) $(QEMUOPTS) -S $(QEMUGDB)
+ 
+-GDBARGS = 
+-GDBARGS += -ex 'set architecture riscv:rv64'
+-GDBARGS += -ex 'target remote 127.0.0.1:$(GDBPORT)'
+-GDBARGS += -ex 'symbol-file kernel/kernel'
+-GDBARGS += -ex 'set riscv use-compressed-breakpoints yes'
+-
+-
+ gdb: 
+-	$(GDB) $(GDBARGS)
++	$(GDB)
+ 
+ ##
+ ##  FOR testing lab grading script
+diff --git a/commands.gdb b/commands.gdb
+new file mode 100644
+index 0000000..861389b
+--- /dev/null
++++ b/commands.gdb
+@@ -0,0 +1,17 @@
++b userinit
++c
++n
++n
++n
++n
++n
++n
++n
++n
++p p->name
++b trap.c:69
++c
++s
++n
++p p->name
++da
+diff --git a/user/find.c b/user/find.c
+new file mode 100644
+index 0000000..0b39b24
+--- /dev/null
++++ b/user/find.c
+@@ -0,0 +1,80 @@
++#include "kernel/types.h"
++#include "kernel/fs.h"
++#include "kernel/stat.h"
++#include "user/user.h"
++
++void find(char* path, const char* filename)
++{
++  char buf[512], * p;//存储path的数组空间
++  int fd;//打开路径文件描述参数
++  struct dirent de;//目录项结构体
++  struct stat st;//查找文件格式结构体：文件/目录
++
++  //检测目标路径打开
++  if ((fd = open(path, 0)) < 0) {
++    fprintf(2, "find: cannot open %s\n", path);
++    return;
++  }
++
++  //获取路径状态
++  if (fstat(fd, &st) < 0) {
++    fprintf(2, "find: cannot fstat %s\n", path);
++    close(fd);
++    return;
++  }
++
++  //函数使用格式，若第一个参数不是目录则报错
++  if (st.type != T_DIR) {
++    fprintf(2, "usage: find <DIRECTORY> <filename>\n");
++    return;
++  }
++
++  // 检查路径长度，避免溢出
++  if (strlen(path) + 1 + DIRSIZ + 1 > sizeof buf) {
++    fprintf(2, "find: path too long\n");
++    return;
++  }
++  strcpy(buf, path);
++  p = buf + strlen(buf);
++  *p++ = '/'; 
++
++  // 遍历目录下的所有子项
++  while (read(fd, &de, sizeof de) == sizeof de) {
++    if (de.inum == 0)// 跳过“空目录项”
++      continue;
++
++    memmove(p, de.name, DIRSIZ);
++    // 手动加字符串结束符
++    for (int i = 0; i < DIRSIZ; i++) {
++      if (p[i] == '\0') break;
++    }
++
++    if (stat(buf, &st) < 0) {
++      fprintf(2, "find: cannot stat %s\n", buf);
++      continue;
++    }
++
++    //第一参数为目录，且跳过当前目录（.）和父目录（..），防止无限递归和程序崩溃
++    if (st.type == T_DIR) {
++      if (strcmp(p, ".") != 0 && strcmp(p, "..") != 0) {
++        find(buf, filename);
++      }
++    }
++    if (strcmp(filename, p) == 0) {
++      printf("%s\n", buf);
++    }
++  }
++
++  close(fd);
++}
++
++int main(int argc, char* argv[])
++{
++  if (argc != 3) {
++    fprintf(2, "usage: find <directory> <filename>\n");
++    exit(1);
++  }
++  find(argv[1], argv[2]);
++  exit(0);
++}
++
+diff --git a/user/findsl.c b/user/findsl.c
+new file mode 100644
+index 0000000..5b1c110
+--- /dev/null
++++ b/user/findsl.c
+@@ -0,0 +1,65 @@
++#include "kernel/types.h"
++#include "kernel/fs.h"
++#include "kernel/stat.h"
++#include "user/user.h"
++
++void find(char* path, const char* filename)
++{
++  char buf[512], * p;
++  int fd;
++  struct dirent de;
++  struct stat st;
++
++  if ((fd = open(path, 0)) < 0) {
++    fprintf(2, "find: cannot open %s\n", path);
++    return;
++  }
++
++  if (fstat(fd, &st) < 0) {
++    fprintf(2, "find: cannot fstat %s\n", path);
++    close(fd);
++    return;
++  }
++
++  //参数错误，find的第一个参数必须是目录
++  if (st.type != T_DIR) {
++    fprintf(2, "usage: find <DIRECTORY> <filename>\n");
++    return;
++  }
++
++  if (strlen(path) + 1 + DIRSIZ + 1 > sizeof buf) {
++    fprintf(2, "find: path too long\n");
++    return;
++  }
++  strcpy(buf, path);
++  p = buf + strlen(buf);
++  *p++ = '/'; //p指向最后一个'/'之后
++  while (read(fd, &de, sizeof de) == sizeof de) {
++    if (de.inum == 0)
++      continue;
++    memmove(p, de.name, DIRSIZ); //添加路径名称
++    p[DIRSIZ] = 0;               //字符串结束标志
++    if (stat(buf, &st) < 0) {
++      fprintf(2, "find: cannot stat %s\n", buf);
++      continue;
++    }
++    //不要在“.”和“..”目录中递归
++    if (st.type == T_DIR && strcmp(p, ".") != 0 && strcmp(p, "..") != 0) {
++      find(buf, filename);
++    }
++    else if (strcmp(filename, p) == 0)
++      printf("%s\n", buf);
++  }
++
++  close(fd);
++}
++
++int main(int argc, char* argv[])
++{
++  if (argc != 3) {
++    fprintf(2, "usage: find <directory> <filename>\n");
++    exit(1);
++  }
++  find(argv[1], argv[2]);
++  exit(0);
++}
+diff --git a/user/pingpong.c b/user/pingpong.c
+new file mode 100644
+index 0000000..d308076
+--- /dev/null
++++ b/user/pingpong.c
+@@ -0,0 +1,107 @@
++#include "kernel/types.h"
++#include "kernel/stat.h"
++#include "user/user.h"
++
++
++int main(int argc, char* argv[]) {
++  int c2f[2];//此处定义0为read 1为write
++  int f2c[2];
++
++  int result1 = pipe(c2f);//创建管道
++  int result2 = pipe(f2c);
++
++  int pid = fork();//分裂调用
++
++  if (result1 < 0 || result2 < 0) {
++    printf("Failed Creation!\n"); //管道创建失败，退出
++    exit(-1);
++  }
++
++  if (pid < 0) {
++    fprintf(2, "fork failed\n");
++    close(c2f[0]);
++    close(c2f[1]);
++    close(f2c[0]);
++    close(f2c[1]);
++    exit(-1);//fork失败，退出
++  }
++  else if (pid == 0) {
++    close(c2f[0]);//关闭子读父端口
++    close(f2c[1]);//关闭父写子端口
++
++    int parent_pid;//用于存储父pid
++    char ping_buf[4];//用于存储ping
++
++    //检测收pid
++    if (read(f2c[0], &parent_pid, sizeof(int)) != sizeof(int)) {
++      fprintf(2, "child read parent pid failed\n");
++      exit(-1);
++    }
++    //开始子程序读父程序，然后写给父程序
++    if (read(f2c[0], &ping_buf, sizeof(int)) != sizeof(int)) {
++      fprintf(2, "child read from f2c failed\n");
++      exit(-1);
++    }
++    else {
++      fprintf(1, "%d: received ping from pid %d\n", getpid(), parent_pid);
++
++      int child_pid = getpid();
++      //发送子程序pid
++      if (write(c2f[1], &child_pid, sizeof(int)) != sizeof(int)) {
++        fprintf(2, "child write child PID failed\n");
++        exit(-1);
++      }
++
++      //发送pong
++      char pong_buf[] = "pong";
++      if (write(c2f[1], pong_buf, 4) != 4) {
++        fprintf(2, "child write pong failed\n");
++        exit(-1);
++      }
++
++      close(f2c[0]);//关闭子端已使用的端口
++      close(c2f[1]);
++      exit(0);
++    }
++  }
++  else {
++    //父进程逻辑
++    close(c2f[1]);
++    close(f2c[0]); //同理 关闭无用窗口
++
++    int parent_pid = getpid();
++    char ping_buf[] = "ping";
++
++    //同理 先后写pid与ping
++    if (write(f2c[1], &parent_pid, sizeof(int)) != sizeof(int)) {
++      fprintf(2, "parent write parent PID failed\n");
++      exit(-1);
++    }
++
++    if (write(f2c[1], ping_buf, 4) != 4) {
++      fprintf(2, "parent write ping failed\n");
++      exit(-1);
++    }
++
++    int child_pid;
++    char pong_baf[4];
++
++    if (read(c2f[0], &child_pid, sizeof(int)) != sizeof(int)) {
++      fprintf(2, "parent read child PID failed\n");
++      exit(-1);
++    }
++
++    if (read(c2f[0], &pong_baf, 4) != 4) {
++      fprintf(2, "parent read pong failed\n");
++      exit(-1);
++    }
++    else {
++      fprintf(1, "%d: received pong from pid %d\n", getpid(), child_pid);
++    }
++
++    close(f2c[1]);
++    close(c2f[0]);//关闭已使用的父端口
++    wait(0); //等待子程序结束的wait
++    exit(0);
++  }
++}
+diff --git a/user/sleep.c b/user/sleep.c
+new file mode 100644
+index 0000000..303bb2a
+--- /dev/null
++++ b/user/sleep.c
+@@ -0,0 +1,13 @@
++#include "kernel/types.h"
++#include "user.h"
++
++int main(int argc,char* argv[]){
++    if (argc != 2){
++    printf("Sleep needs one argument!\n");
++		exit(-1);
++	  }
++	  int ticks = atoi(argv[1]);
++	  sleep(ticks);
++	  printf("(nothing happens for a little while,please stop bugging)\n");
++	  exit(0);
++} 
