@@ -7,6 +7,42 @@
 #include "spinlock.h"
 #include "proc.h"
 
+//change here
+extern struct proc proc[];
+
+uint64 sys_yield(void){
+  struct proc *p = myproc();
+
+  printf("Save the context of the process to the memory region from address %p to %p\n",
+           &p->context, (char*)&p->context + sizeof(struct context));
+
+  printf("Current running process pid is %d and user pc is %p\n",
+           p->pid, (void*)p->trapframe->epc);
+
+  struct proc *next = 0;
+
+  for(struct proc *pp = proc; pp < &proc[NPROC]; pp++){
+    if (pp == p) continue;
+        acquire(&pp->lock);
+        if (pp->state == RUNNABLE) {
+            next = pp;
+            release(&pp->lock);
+            break;
+        }
+        release(&pp->lock);
+  }
+  if (next) {
+        printf("Next runnable process pid is %d and user pc is %p\n",
+               next->pid, (void*)next->trapframe->epc);
+    }else{
+        printf("Next runnable process pid is %d and user pc is %p\n",
+               p->pid, (void*)p->trapframe->epc);
+    }
+  
+  yield();
+  return 0;
+}
+
 uint64 sys_exit(void) {
   int n;
   if (argint(0, &n) < 0) return -1;
@@ -20,8 +56,10 @@ uint64 sys_fork(void) { return fork(); }
 
 uint64 sys_wait(void) {
   uint64 p;
+  int flags;
   if (argaddr(0, &p) < 0) return -1;
-  return wait(p);
+  if (argint(1, &flags) < 0) return -1;
+  return wait(p,flags);
 }
 
 uint64 sys_sbrk(void) {

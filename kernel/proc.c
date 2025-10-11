@@ -291,6 +291,18 @@ void reparent(struct proc *p) {
   }
 }
 
+// change1：exchange
+static const char* proc_state_to_str(enum procstate s){
+  switch (s){
+    case UNUSED: return "unused";
+    case SLEEPING: return "sleep";
+    case RUNNABLE: return "runble";
+    case RUNNING: return "run";
+    case ZOMBIE: return "zombie";
+    default:     return "unknown";
+  }
+}
+
 // Exit the current process.  Does not return.
 // An exited process remains in the zombie state
 // until its parent calls wait().
@@ -332,22 +344,47 @@ void exit(int status) {
   struct proc *original_parent = p->parent;
   release(&p->lock);
 
+  //info parent
+  if (original_parent != 0) {
+    acquire(&original_parent->lock);
+    const char *parent_state = proc_state_to_str(original_parent->state);
+    exit_info("proc %d exit, parent pid %d, name %s, state %s\n", 
+             p->pid, original_parent->pid, original_parent->name, 
+             parent_state);
+    release(&original_parent->lock);
+  }
+
+
+  //info child
+  int child_num = 0;
+  for (struct proc *pp = proc; pp < &proc[NPROC]; pp++) {
+    if (pp == p) continue;
+
+    acquire(&pp->lock);
+    if (pp->parent == p && pp->state != UNUSED) {
+      const char *child_state = proc_state_to_str(pp->state);
+      exit_info("proc %d exit, child %d, pid %d, name %s, state %s\n",
+                p->pid, child_num++, pp->pid, pp->name, child_state);
+    }
+    release(&pp->lock);
+  }
+  acquire(&p->lock);
   // we need the parent's lock in order to wake it up from wait().
   // the parent-then-child rule says we have to lock it first.
-  acquire(&original_parent->lock);
-
-  acquire(&p->lock);
+  
 
   // Give any children to init.
   reparent(p);
 
   // Parent might be sleeping in wait().
-  wakeup1(original_parent);
+  if (original_parent != 0) {
+    acquire(&original_parent->lock);
+    wakeup1(original_parent);
+    release(&original_parent->lock);
+  }
 
   p->xstate = status;
   p->state = ZOMBIE;
-
-  release(&original_parent->lock);
 
   // Jump into the scheduler, never to return.
   sched();
@@ -356,7 +393,7 @@ void exit(int status) {
 
 // Wait for a child process to exit and return its pid.
 // Return -1 if this process has no children.
-int wait(uint64 addr) {
+int wait(uint64 addr, int flags) {
   struct proc *np;
   int havekids, pid;
   struct proc *p = myproc();
@@ -401,6 +438,12 @@ int wait(uint64 addr) {
     }
 
     // Wait for a child to exit.
+    if (flags == 1)
+    {
+      release(&p->lock);
+      return -1;
+    }
+    
     sleep(p, &p->lock);  // DOC: wait-sleep
   }
 }
