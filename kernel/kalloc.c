@@ -8,8 +8,10 @@
 #include "spinlock.h"
 #include "riscv.h"
 #include "defs.h"
+#include "proc.h" // for cpuid()
 
 void freerange(void *pa_start, void *pa_end);
+void kfree_cpu(void *pa, int cpu); // 显式声明 kfree_cpu 函数
 
 extern char end[]; // first address after kernel.
                    // defined by kernel.ld.
@@ -21,62 +23,85 @@ struct run {
 struct {
   struct spinlock lock;
   struct run *freelist;
-} kmem;
+} kmem[NCPU]; // 每个 CPU 核心独立的 freelist 和锁
 
+// 初始化每个 CPU 的 freelist
 void
 kinit()
 {
-  initlock(&kmem.lock, "kmem");
+  for (int i = 0; i < NCPU; i++) {
+    initlock(&kmem[i].lock, "kmem");
+  }
   freerange(end, (void*)PHYSTOP);
 }
 
+// 将空闲页分配到各 CPU 的 freelist
 void
 freerange(void *pa_start, void *pa_end)
 {
   char *p;
   p = (char*)PGROUNDUP((uint64)pa_start);
-  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE)
-    kfree(p);
+  for (; p + PGSIZE <= (char*)pa_end; p += PGSIZE) {
+    int cpu = cpuid(); // 当前 CPU ID
+    kfree_cpu(p, cpu); // 调用 kfree_cpu
+  }
 }
 
-// Free the page of physical memory pointed at by v,
-// which normally should have been returned by a
-// call to kalloc().  (The exception is when
-// initializing the allocator; see kinit above.)
+// 释放内存页到指定 CPU 的 freelist
 void
-kfree(void *pa)
+kfree_cpu(void *pa, int cpu)
 {
   struct run *r;
 
-  if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
+  if (((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
 
-  // Fill with junk to catch dangling refs.
   memset(pa, 1, PGSIZE);
 
   r = (struct run*)pa;
 
-  acquire(&kmem.lock);
-  r->next = kmem.freelist;
-  kmem.freelist = r;
-  release(&kmem.lock);
+  acquire(&kmem[cpu].lock);
+  r->next = kmem[cpu].freelist;
+  kmem[cpu].freelist = r;
+  release(&kmem[cpu].lock);
 }
 
-// Allocate one 4096-byte page of physical memory.
-// Returns a pointer that the kernel can use.
-// Returns 0 if the memory cannot be allocated.
+// 释放内存页到当前 CPU 的 freelist
+void
+kfree(void *pa)
+{
+  int cpu = cpuid(); // 当前 CPU ID
+  kfree_cpu(pa, cpu);
+}
+
+// 分配内存页
 void *
 kalloc(void)
 {
   struct run *r;
+  int cpu = cpuid(); // 当前 CPU ID
 
-  acquire(&kmem.lock);
-  r = kmem.freelist;
-  if(r)
-    kmem.freelist = r->next;
-  release(&kmem.lock);
+  acquire(&kmem[cpu].lock);
+  r = kmem[cpu].freelist;
+  if (r) {
+    kmem[cpu].freelist = r->next;
+    release(&kmem[cpu].lock);
+    return (void*)r;
+  }
+  release(&kmem[cpu].lock);
 
-  if(r)
-    memset((char*)r, 5, PGSIZE); // fill with junk
-  return (void*)r;
+  // 当前 CPU freelist 为空，尝试从其他 CPU 窃取内存
+  for (int i = 0; i < NCPU; i++) {
+    if (i == cpu) continue;
+    acquire(&kmem[i].lock);
+    r = kmem[i].freelist;
+    if (r) {
+      kmem[i].freelist = r->next;
+      release(&kmem[i].lock);
+      return (void*)r;
+    }
+    release(&kmem[i].lock);
+  }
+
+  return 0; // 所有 freelist 都为空
 }
