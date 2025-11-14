@@ -103,6 +103,9 @@ found:
     return 0;
   }
 
+  // Map user address space into kernel page table
+  // This allows copyin_new to directly access user memory
+
   // An empty user page table.
   p->pagetable = proc_pagetable(p);
   if (p->pagetable == 0) {
@@ -193,6 +196,9 @@ void userinit(void) {
   uvminit(p->pagetable, initcode, sizeof(initcode));
   p->sz = PGSIZE;
 
+  // Map user address space into kernel page table
+  // map_user_to_kernel(kernel_pagetable, p->pagetable, p->sz);
+
   // prepare for the very first "return" from kernel to user.
   p->trapframe->epc = 0;      // user program counter
   p->trapframe->sp = PGSIZE;  // user stack pointer
@@ -216,8 +222,12 @@ int growproc(int n) {
     if ((sz = uvmalloc(p->pagetable, sz, sz + n)) == 0) {
       return -1;
     }
+    // Map the new user memory into kernel page table
+    // map_user_to_kernel(kernel_pagetable, p->pagetable, sz);
   } else if (n < 0) {
     sz = uvmdealloc(p->pagetable, sz, sz + n);
+    // Unmap the freed user memory from kernel page table
+    // unmap_user_from_kernel(kernel_pagetable, sz);
   }
   p->sz = sz;
   return 0;
@@ -430,6 +440,7 @@ void scheduler(void) {
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+        
         swtch(&c->context, &p->context);
 
         // Process is done running for now.
@@ -596,7 +607,11 @@ int either_copyout(int user_dst, uint64 dst, void *src, uint64 len) {
 int either_copyin(void *dst, int user_src, uint64 src, uint64 len) {
   struct proc *p = myproc();
   if (user_src) {
+#ifdef LAB_PGTBL
+    return copyin_new(p->pagetable, dst, src, len);
+#else
     return copyin(p->pagetable, dst, src, len);
+#endif
   } else {
     memmove(dst, (char *)src, len);
     return 0;

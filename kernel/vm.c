@@ -372,10 +372,46 @@ int copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max) {
   }
 }
 
-// check if use global kpgtbl or not
-int test_pagetable() {
-  uint64 satp = r_satp();
-  uint64 gsatp = MAKE_SATP(kernel_pagetable);
-  printf("test_pagetable: %d\n", satp != gsatp);
-  return satp != gsatp;
+// Recursive helper function for vmprint
+static void vmprint_helper(pagetable_t pagetable, int level) {
+  // There are 512 PTEs in a page table
+  for (int i = 0; i < 512; i++) {
+    pte_t pte = pagetable[i];
+    if (pte & PTE_V) {
+      // Print the appropriate number of "||" for the current level
+      for (int j = 0; j < level; j++) {
+        printf("||   ");
+      }
+      
+      uint64 pa = PTE2PA(pte);
+      int flags = PTE_FLAGS(pte);
+      
+      // Build flags string
+      char flag_str[5] = "----";
+      if (flags & PTE_R) flag_str[0] = 'r';
+      if (flags & PTE_W) flag_str[1] = 'w';
+      if (flags & PTE_X) flag_str[2] = 'x';
+      if (flags & PTE_U) flag_str[3] = 'u';
+      flag_str[4] = '\0'; // Ensure null termination
+      
+      if ((flags & (PTE_R | PTE_W | PTE_X)) == 0) {
+        // This is a non-leaf node (points to another page table)
+        printf("idx: %d: pa: %p, flags: %s\n", i, (void*)pa, flag_str);
+        // Recursively print the next level (max 3 levels for RISC-V Sv39)
+        if (level < 3) {
+          vmprint_helper((pagetable_t)pa, level + 1);
+        }
+      } else {
+        // This is a leaf node (points to actual memory)
+        // For leaf nodes, just print the physical address
+        printf("idx: %d: pa: %p, flags: %s\n", i, (void*)pa, flag_str);
+      }
+    }
+  }
+}
+
+// Print page table structure
+void vmprint(pagetable_t pgtbl) {
+  printf("page table %p\n", pgtbl);
+  vmprint_helper(pgtbl, 1);
 }

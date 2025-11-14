@@ -97,6 +97,9 @@ int exec(char *path, char **argv) {
   p->trapframe->sp = sp;          // initial stack pointer
   proc_freepagetable(oldpagetable, oldsz);
 
+  // Print page table for the first process or newly loaded program
+  vmprint(pagetable);
+
   return argc;  // this ends up in a0, the first argument to main(argc, argv)
 
 bad:
